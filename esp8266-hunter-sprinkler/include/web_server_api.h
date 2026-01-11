@@ -6,6 +6,8 @@
 void startZoneRequest(AsyncWebServerRequest *request);
 void startProgramRequest(AsyncWebServerRequest *request);
 void stopZoneRequest(AsyncWebServerRequest *request);
+void updateMqttConfig(AsyncWebServerRequest *request);
+void mqttStatus(AsyncWebServerRequest *request);
 int getIdFromURL(AsyncWebServerRequest *request, String root);
 
 #endif

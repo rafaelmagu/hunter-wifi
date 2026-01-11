@@ -34,9 +34,13 @@ void setup_WebServer() {
  * Set up all the API routes
  */
 void setup_APIRoutes() {
+  // API routes - exact matches for routes without parameters
+  // Routes with parameters (e.g., /api/start/zone/3) are handled in handleNotFound
   server.on("/api/start/zone", HTTP_GET, startZoneRequest);
   server.on("/api/start/program", HTTP_GET, startProgramRequest);
   server.on("/api/stop/zone", HTTP_GET, stopZoneRequest);
+  server.on("/api/config/mqtt", HTTP_POST, updateMqttConfig);
+  server.on("/api/mqtt/status", HTTP_GET, mqttStatus);
   server.on("/api/start", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send_P(400, "text/plain", "What should I start?");
   });
@@ -64,5 +68,21 @@ void setup_APIRoutes() {
 }
 
 void handleNotFound(AsyncWebServerRequest *request) {
+  String url = request->url();
+  
+  // Handle API routes with path parameters that weren't matched exactly
+  if (url.startsWith("/api/start/zone/")) {
+    startZoneRequest(request);
+    return;
+  }
+  if (url.startsWith("/api/start/program/")) {
+    startProgramRequest(request);
+    return;
+  }
+  if (url.startsWith("/api/stop/zone/")) {
+    stopZoneRequest(request);
+    return;
+  }
+  
   request->send(404);
 }

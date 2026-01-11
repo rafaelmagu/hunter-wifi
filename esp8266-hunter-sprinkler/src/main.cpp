@@ -37,10 +37,32 @@ void setup() {
         } else {
           Serial.println("\njson successfully parsed");
           MqttSettings.server = doc["mqtt_server"].as<String>();
-          MqttSettings.port = doc["mqtt_port"];
+          MqttSettings.port = doc["mqtt_port"] | 1883; // Default to 1883 if missing
           MqttSettings.username = doc["mqtt_username"].as<String>();
           MqttSettings.password = doc["mqtt_password"].as<String>();
-          MqttSettings.enable = doc["mqtt_enable"].as<bool>();
+          
+          // Handle enable flag: if server is set, default to enabled
+          if (doc.containsKey("mqtt_enable")) {
+            bool enableFromFile = doc["mqtt_enable"].as<bool>();
+            // If server is set but enable is false, that's valid (user disabled it)
+            // But if server is empty and enable is false, that's also valid (not configured)
+            MqttSettings.enable = enableFromFile;
+          } else {
+            // If key is missing, default to true if server is set
+            MqttSettings.enable = (MqttSettings.server.length() > 0);
+            if (MqttSettings.server.length() > 0) {
+              Serial.println("[Config] mqtt_enable not found in config, defaulting to enabled (server is set)");
+            }
+          }
+          
+          // If server is empty, ensure enable is false
+          if (MqttSettings.server.length() == 0 && MqttSettings.enable) {
+            Serial.println("[Config] Warning: server is empty but enable=true, setting enable=false");
+            MqttSettings.enable = false;
+          }
+          
+          Serial.printf("[Config] Loaded from file: server='%s', port=%d, enable=%d\n",
+                        MqttSettings.server.c_str(), MqttSettings.port, MqttSettings.enable);
         }
       }
     }
@@ -51,8 +73,19 @@ void setup() {
   // skipped when config is saved, MQTT still works, otherwise empty data would
   // override what we learned from config file saved on disk
   from_wifi_manager = setup_wifi();
+  Serial.printf("[Config] WiFi manager returned: server='%s', enable=%d\n", 
+                from_wifi_manager.server.c_str(), from_wifi_manager.enable);
+  Serial.printf("[Config] Config file had: server='%s', enable=%d\n", 
+                MqttSettings.server.c_str(), MqttSettings.enable);
+  
   if (from_wifi_manager.server != "") {
+    // WiFi manager provided new values (user configured via portal)
     MqttSettings = from_wifi_manager;
+    Serial.println("[Config] Using WiFi manager values");
+  } else {
+    // WiFi manager returned empty (WiFi already configured, no portal shown)
+    // Keep config file values
+    Serial.println("[Config] WiFi manager empty, keeping config file values");
   }
   setup_WebServer();
   if (shouldSaveConfig) {
@@ -72,37 +105,66 @@ void setup() {
     configFile.close();
     // end save
   }
-  if (MqttSettings.enable) {
-    client.setServer(MqttSettings.server.c_str(), MqttSettings.port);
-    client.setCallback(mqtt_callback);
-  }
   Serial.print("\nIP address: ");
   Serial.println(WiFi.localIP());
-  Serial.printf("%s:%d\n", MqttSettings.server.c_str(), MqttSettings.port);
+  
+  if (MqttSettings.enable) {
+    Serial.println("\n[MQTT] MQTT is enabled");
+    Serial.printf("[MQTT] Server: %s:%d\n", MqttSettings.server.c_str(), MqttSettings.port);
+    if (MqttSettings.username.length() > 0) {
+      Serial.printf("[MQTT] Username: %s\n", MqttSettings.username.c_str());
+      Serial.println("[MQTT] Password: (set)");
+    } else {
+      Serial.println("[MQTT] Authentication: Anonymous (no username/password)");
+    }
+    client.setServer(MqttSettings.server.c_str(), MqttSettings.port);
+    client.setCallback(mqtt_callback);
+    Serial.println("[MQTT] MQTT client configured, will attempt connection in loop()");
+  } else {
+    Serial.println("\n[MQTT] MQTT is disabled");
+  }
+  
   Serial.printf("Ready! Open http://%s.local in your browser\n", HOSTNAME);
 }
 
 void loop() {
   if (MqttSettings.enable) {
+    static unsigned long lastConnectAttempt = 0;
+    static int retryCount = 0;
+    static bool wasDisconnected = false;
+    const unsigned long retryInterval = 5000; // 5 seconds
+    
     if (!client.connected()) {
-      int retries = 0;
-      while (!client.connected()) {
-        if (retries < 50) {
-          mqtt_connect(MqttSettings.username.c_str(),
-                       MqttSettings.password.c_str());
-        } else {
-          retries++;
-          // Wait 5 seconds before retrying
-          delay(5000);
+      unsigned long now = millis();
+      if (now - lastConnectAttempt >= retryInterval || lastConnectAttempt == 0) {
+        lastConnectAttempt = now;
+        retryCount++;
+        if (retryCount == 1) {
+          Serial.println("[MQTT] Connection lost. Starting reconnection attempts...");
+          wasDisconnected = true;
         }
-        if (retries >= 50) {
+        Serial.printf("[MQTT] Retry attempt #%d\n", retryCount);
+        mqtt_connect(MqttSettings.username.c_str(), MqttSettings.password.c_str());
+        
+        if (retryCount >= 50) {
+          Serial.println("[MQTT] ✗ Too many connection failures, restarting ESP...");
           ESP.restart();
         }
       }
+    } else {
+      // Reset retry count on successful connection
+      if (retryCount > 0 || wasDisconnected) {
+        if (wasDisconnected) {
+          Serial.println("[MQTT] ✓ Connection restored!");
+          wasDisconnected = false;
+        }
+        retryCount = 0; // Reset retry count
+        lastConnectAttempt = 0; // Reset timer
+      }
     }
+    client.loop();
   }
   // wifiDisconnected = checkWifiConnection(wifiDisconnected);
-  client.loop();
   MDNS.update();
   // timer.run();
 }
